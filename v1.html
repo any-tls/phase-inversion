@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ultimate Phase Inverter (Auto-Sync & Gain)</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #121212; color: #e0e0e0; padding: 20px; display: flex; flex-direction: column; align-items: center; min-height: 100vh; }
+        h1 { margin-bottom: 5px; font-weight: 300; letter-spacing: 1px; }
+        .subtitle { color: #888; font-size: 0.9rem; margin-bottom: 25px; }
+        
+        .container { background: #1e1e1e; padding: 30px; border-radius: 16px; box-shadow: 0 10px 40px rgba(0,0,0,0.6); width: 100%; max-width: 750px; text-align: center; border: 1px solid #333; }
+        
+        /* Drop Zone */
+        #drop-zone { border: 2px dashed #444; border-radius: 12px; padding: 40px 20px; margin: 20px 0; transition: 0.3s; cursor: pointer; background: #252525; }
+        #drop-zone.dragover { border-color: #00e5ff; background: #2a3a3a; box-shadow: inset 0 0 20px rgba(0, 229, 255, 0.1); }
+        #drop-zone p { margin: 0; color: #aaa; pointer-events: none; }
+        #drop-zone strong { color: #fff; }
+
+        /* Controls */
+        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 25px; opacity: 0.4; pointer-events: none; transition: 0.4s; filter: blur(2px); }
+        .controls.active { opacity: 1; pointer-events: all; filter: blur(0); }
+        
+        .control-group { background: #2c2c2c; padding: 20px; border-radius: 10px; text-align: left; position: relative; }
+        .group-title { font-size: 0.75rem; text-transform: uppercase; color: #666; letter-spacing: 1px; margin-bottom: 10px; display: block; border-bottom: 1px solid #444; padding-bottom: 5px; }
+        
+        label { display: flex; justify-content: space-between; font-size: 0.9rem; color: #ccc; margin-bottom: 8px; align-items: center; }
+        label span.val { color: #00e5ff; font-family: monospace; }
+        
+        input[type="range"] { width: 100%; cursor: pointer; accent-color: #00e5ff; height: 6px; background: #444; border-radius: 3px; outline: none; -webkit-appearance: none; }
+        input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; background: #00e5ff; border-radius: 50%; cursor: pointer; transition: 0.2s; }
+        input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.2); }
+
+        /* Toggle Switch */
+        .toggle-row { display: flex; align-items: center; margin-bottom: 15px; }
+        .toggle-row input { margin-right: 10px; }
+        
+        .btn-group { grid-column: 1 / -1; display: flex; gap: 15px; justify-content: center; margin-top: 15px; }
+        button { padding: 14px 28px; border: none; border-radius: 50px; font-weight: bold; cursor: pointer; transition: 0.2s; font-size: 1rem; text-transform: uppercase; letter-spacing: 1px; }
+        .btn-primary { background: linear-gradient(135deg, #00e5ff, #0091ea); color: #000; box-shadow: 0 4px 15px rgba(0, 229, 255, 0.3); }
+        .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(0, 229, 255, 0.5); }
+        .btn-secondary { background: #444; color: #fff; }
+        .btn-secondary:hover { background: #555; }
+        button:disabled { opacity: 0.5; cursor: not-allowed; transform: none !important; }
+
+        /* Visualizer & Status */
+        #status { margin-top: 15px; font-size: 0.9rem; color: #00e5ff; min-height: 1.5em; font-weight: bold; }
+        #file-list { margin-top: 10px; font-size: 0.85rem; color: #888; text-align: left; line-height: 1.6; }
+        canvas { width: 100%; height: 100px; background: #000; margin-top: 25px; border-radius: 8px; border: 1px solid #333; }
+        
+        /* Info Chips */
+        .info-chip { display: inline-block; background: #333; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; margin-left: 5px; color: #aaa; }
+    </style>
+</head>
+<body>
+
+    <h1>Phase Inverter Pro</h1>
+    <span class="subtitle">自動同期・自動音量合わせ・リアルタイムノイズ除去</span>
+
+    <div class="container">
+        <div id="drop-zone">
+            <strong>ここに2つのファイルをドロップ</strong>
+            <p>.mp3, .wav, .m4a, .flac など</p>
+        </div>
+        <div id="file-list"></div>
+        <div id="status">待機中...</div>
+
+        <canvas id="visualizer"></canvas>
+
+        <div class="controls" id="controls">
+            
+            <div class="control-group">
+                <span class="group-title">同期と音量 (Analysis)</span>
+                
+                <div class="toggle-row">
+                    <label style="width:100%; cursor:pointer;">
+                        <input type="checkbox" id="auto-gain" checked> 
+                        音量差の自動補正 (Auto-Gain)
+                    </label>
+                </div>
+
+                <label>検出されたズレ <span class="val" id="offset-display">0.00 ms</span></label>
+                <label>補正比率 (Gain) <span class="val" id="ratio-display">100%</span></label>
+                
+                <label style="margin-top:15px;">タイミング微調整 (ms)</label>
+                <input type="range" id="manual-offset" min="-200" max="200" value="0" step="1" oninput="updateLabels()">
+                <div style="text-align: right; font-size: 0.75rem; color:#666;">※ 自動検出位置からの相対調整</div>
+            </div>
+
+            <div class="control-group">
+                <span class="group-title">ノイズ除去 & 出力 (Post-Process)</span>
+                
+                <label>ノイズゲート閾値 <span class="val" id="gate-val">0</span></label>
+                <input type="range" id="gate-threshold" min="0" max="0.15" step="0.001" value="0" oninput="updateLabels()">
+                <p style="font-size:0.75rem; color:#666; margin-bottom:15px;">残留ノイズが消えるまで上げてください</p>
+
+                <label>マスター音量 <span class="val" id="vol-val">100%</span></label>
+                <input type="range" id="master-volume" min="0" max="2" step="0.1" value="1" oninput="updateLabels()">
+            </div>
+
+            <div class="btn-group">
+                <button id="btn-play" class="btn-primary">▶ プレビュー再生</button>
+                <button id="btn-stop" class="btn-secondary">停止</button>
+                <button id="btn-download" class="btn-secondary">↓ 保存 (.wav)</button>
+            </div>
+        </div>
+    </div>
+
+<script>
+    const dropZone = document.getElementById('drop-zone');
+    const statusEl = document.getElementById('status');
+    const fileListEl = document.getElementById('file-list');
+    const controls = document.getElementById('controls');
+    const canvas = document.getElementById('visualizer');
+    const canvasCtx = canvas.getContext('2d');
+    
+    // Audio Context & State
+    let audioCtx;
+    let buffer1, buffer2; 
+    let source1, source2;
+    let scriptNode; // For real-time processing
+    let isPlaying = false;
+    
+    // Analysis Results
+    let calculatedOffsetSamples = 0; 
+    let autoGainRatio = 1.0; 
+    let sampleRate = 44100;
+
+    // UI Handling
+    function updateLabels() {
+        document.getElementById('gate-val').textContent = document.getElementById('gate-threshold').value;
+        document.getElementById('vol-val').textContent = Math.round(document.getElementById('master-volume').value * 100) + "%";
+    }
+
+    // Drag & Drop
+    dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+    dropZone.addEventListener('drop', handleDrop);
+
+    async function handleDrop(e) {
+        e.preventDefault();
+        dropZone.classList.remove('dragover');
+        
+        const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('audio/'));
+        if (files.length !== 2) {
+            statusEl.textContent = "エラー: 音声ファイルを2つだけ選択してください。";
+            return;
+        }
+
+        statusEl.textContent = "ファイルを読み込み中...";
+        fileListEl.innerHTML = `<div>1. ${files[0].name} (基準)</div><div>2. ${files[1].name} (反転・調整対象)</div>`;
+        controls.classList.remove('active');
+
+        try {
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            if (audioCtx.state === 'suspended') await audioCtx.resume();
+
+            const buffers = await Promise.all([loadFile(files[0]), loadFile(files[1])]);
+            buffer1 = buffers[0];
+            buffer2 = buffers[1];
+            sampleRate = buffer1.sampleRate;
+
+            statusEl.textContent = "解析中: タイミングと音量を計算しています...";
+            
+            // Heavy processing in timeout to allow UI update
+            setTimeout(() => {
+                analyzeAudio();
+                controls.classList.add('active');
+            }, 50);
+
+        } catch (err) {
+            console.error(err);
+            statusEl.textContent = "読み込みエラー: ファイル形式を確認してください。";
+        }
+    }
+
+    async function loadFile(file) {
+        const arrayBuffer = await file.arrayBuffer();
+        return await audioCtx.decodeAudioData(arrayBuffer);
+    }
+
+    // --- Core Analysis Logic ---
+    function analyzeAudio() {
+        // 1. Calculate Timing Offset (Robust Cross-Correlation)
+        // Normalize data first to ignore volume differences during sync search
+        const data1 = buffer1.getChannelData(0);
+        const data2 = buffer2.getChannelData(0);
+        
+        calculatedOffsetSamples = findBestOffset(data1, data2);
+        
+        const offsetMs = (calculatedOffsetSamples / sampleRate * 1000).toFixed(2);
+        document.getElementById('offset-display').textContent = `${offsetMs} ms`;
+
+        // 2. Calculate Auto-Gain Ratio
+        // Compare RMS of the aligned sections
+        const checkLen = Math.min(sampleRate * 10, buffer1.length, buffer2.length); // Check 10 sec
+        let sumSq1 = 0, sumSq2 = 0;
+        let count = 0;
+
+        // Start index for each based on offset
+        let start1 = calculatedOffsetSamples < 0 ? -calculatedOffsetSamples : 0;
+        let start2 = calculatedOffsetSamples > 0 ? calculatedOffsetSamples : 0;
+
+        for(let i=0; i<checkLen; i++) {
+            let idx1 = start1 + i;
+            let idx2 = start2 + i;
+            if(idx1 < data1.length && idx2 < data2.length) {
+                sumSq1 += data1[idx1] * data1[idx1];
+                sumSq2 += data2[idx2] * data2[idx2];
+                count++;
+            }
+        }
+        
+        const rms1 = Math.sqrt(sumSq1 / count);
+        const rms2 = Math.sqrt(sumSq2 / count);
+
+        // Calculate how much we need to multiply buffer2 to match buffer1
+        if (rms2 > 0) {
+            autoGainRatio = rms1 / rms2;
+        } else {
+            autoGainRatio = 1.0;
+        }
+        
+        document.getElementById('ratio-display').textContent = (autoGainRatio * 100).toFixed(1) + "%";
+        statusEl.textContent = `解析完了: ズレ ${offsetMs}ms / 補正比率 ${(autoGainRatio*100).toFixed(0)}%`;
+    }
+
+    // --- Robust Sync Algorithm ---
+    function findBestOffset(d1, d2) {
+        // Use a downsampled search first for speed
+        const step = 5; 
+        const maxSec = 30; // Scan first 30 seconds
+        const len1 = Math.min(d1.length, sampleRate * maxSec);
+        const len2 = Math.min(d2.length, sampleRate * maxSec);
+        
+        // Find max peaks to normalize dynamically (helps with quiet files)
+        // ...Skipping full normalization for performance, using "Mean Absolute Difference" approach
+        // which is robust enough if we look for the minimum difference.
+
+        let bestOffset = 0;
+        let minDiff = Infinity;
+        const searchRange = sampleRate * 1; // +/- 1 sec
+
+        // Coarse Search
+        for (let offset = -searchRange; offset < searchRange; offset += 50) {
+            let diffSum = 0;
+            let n = 0;
+            for (let i = 0; i < len1; i += 100) {
+                let j = i + offset;
+                if (j >= 0 && j < len2) {
+                    // Difference of ABS values (amplitude envelope matching) can be safer if polarity is flipped
+                    // But here we assume same polarity to start. 
+                    // Let's use direct difference. If phases are already inverted in source, this finds the "cancellation" point (min diff).
+                    // If phases are same, we want "max correlation". 
+                    // Standard approach: Minimize |A - B| (assumes same phase). 
+                    diffSum += Math.abs(d1[i] - d2[j]); 
+                    n++;
+                }
+            }
+            if (n > 0) {
+                const avg = diffSum / n;
+                if (avg < minDiff) { minDiff = avg; bestOffset = offset; }
+            }
+        }
+
+        // Fine Search around best coarse point
+        let finalOffset = bestOffset;
+        minDiff = Infinity;
+        for (let offset = bestOffset - 200; offset < bestOffset + 200; offset += 1) {
+            let diffSum = 0;
+            let n = 0;
+            for (let i = 0; i < len1; i += 20) { // Higher precision
+                let j = i + offset;
+                if (j >= 0 && j < len2) {
+                    diffSum += Math.abs(d1[i] - d2[j]);
+                    n++;
+                }
+            }
+            if (n > 0) {
+                const avg = diffSum / n;
+                if (avg < minDiff) { minDiff = avg; finalOffset = offset; }
+            }
+        }
+        return finalOffset;
+    }
+
+    // --- Playback & Realtime Processing ---
+    document.getElementById('btn-play').onclick = () => {
+        if (isPlaying) stopAudio();
+        playAudio();
+    };
+    
+    document.getElementById('btn-stop').onclick = stopAudio;
+
+    function stopAudio() {
+        if (source1) { try{ source1.stop(); }catch(e){} source1 = null; }
+        if (source2) { try{ source2.stop(); }catch(e){} source2 = null; }
+        if (scriptNode) { try{ scriptNode.disconnect(); }catch(e){} scriptNode = null; }
+        isPlaying = false;
+        statusEl.textContent = "停止中";
+    }
+
+    function playAudio() {
+        if (!buffer1 || !buffer2) return;
+        statusEl.textContent = "再生中: 設定をリアルタイムで変更できます";
+        
+        // Manual Adjustments
+        const manualMs = parseFloat(document.getElementById('manual-offset').value);
+        const manualSamples = (manualMs / 1000) * sampleRate;
+        const totalOffset = calculatedOffsetSamples + manualSamples;
+        const useAutoGain = document.getElementById('auto-gain').checked;
+        const gainVal = useAutoGain ? autoGainRatio : 1.0;
+
+        // Determine start times
+        let startTime1 = 0, startTime2 = 0;
+        let offset1 = 0, offset2 = 0;
+
+        // If offset > 0, File 2 is "late", so start File 2 later?
+        // No, if File 2 is late in the waveform, we must skip the beginning of File 2 to align.
+        // Or delay File 1. 
+        // Logic: d1[i] matches d2[i + offset].
+        // Play d1 from 0. Play d2 from offset.
+        
+        if (totalOffset > 0) {
+            offset1 = 0;
+            offset2 = totalOffset / sampleRate;
+        } else {
+            offset1 = -totalOffset / sampleRate;
+            offset2 = 0;
+        }
+
+        // Node Graph Construction
+        source1 = audioCtx.createBufferSource(); source1.buffer = buffer1;
+        source2 = audioCtx.createBufferSource(); source2.buffer = buffer2;
+
+        const gain1 = audioCtx.createGain(); gain1.gain.value = 1.0;
+        const gain2 = audioCtx.createGain(); gain2.gain.value = -1.0 * gainVal; // Invert Phase & Apply Gain Match
+
+        // Create ScriptProcessor for Real-time Noise Gate
+        // bufferSize: 4096 (latency vs performance balance)
+        scriptNode = audioCtx.createScriptProcessor(4096, 2, 2);
+        
+        // Wire up
+        source1.connect(gain1);
+        source2.connect(gain2);
+
+        // Merge inputs before gate? 
+        // We need to sum them first.
+        // WebAudio sums automatically when multiple nodes connect to one input.
+        gain1.connect(scriptNode); 
+        gain2.connect(scriptNode);
+
+        scriptNode.connect(audioCtx.destination); // To Speakers
+        
+        // Real-time Gate Logic
+        scriptNode.onaudioprocess = (audioProcessingEvent) => {
+            const inputBuffer = audioProcessingEvent.inputBuffer;
+            const outputBuffer = audioProcessingEvent.outputBuffer;
+            const threshold = parseFloat(document.getElementById('gate-threshold').value);
+            const masterVol = parseFloat(document.getElementById('master-volume').value);
+
+            for (let channel = 0; channel < outputBuffer.numberOfChannels; channel++) {
+                const inputData = inputBuffer.getChannelData(channel);
+                const outputData = outputBuffer.getChannelData(channel);
+
+                for (let i = 0; i < inputBuffer.length; i++) {
+                    let sample = inputData[i];
+                    
+                    // Simple Noise Gate
+                    if (Math.abs(sample) < threshold) {
+                        sample = 0; // Silence
+                        // Ideally fade-out/in (attack/release) but hard reset is fine for noise
+                    }
+                    
+                    outputData[i] = sample * masterVol;
+                }
+            }
+            
+            // Draw Visualizer from output buffer (snapshot)
+            if (channel === 0) drawVisualizer(outputBuffer.getChannelData(0));
+        };
+
+        // Start playing
+        const now = audioCtx.currentTime + 0.1;
+        source1.start(now, offset1);
+        source2.start(now, offset2);
+        isPlaying = true;
+    }
+
+    // --- Visualization ---
+    function drawVisualizer(data) {
+        canvasCtx.fillStyle = '#000';
+        canvasCtx.fillRect(0, 0, canvas.width, canvas.height);
+        canvasCtx.lineWidth = 1;
+        canvasCtx.strokeStyle = '#00e5ff';
+        canvasCtx.beginPath();
+        
+        const sliceWidth = canvas.width / data.length * 4; // Downsample for vis
+        let x = 0;
+        for (let i = 0; i < data.length; i+=4) {
+            const v = data[i] * 1.5; // Scale up
+            const y = (1 - v) * canvas.height / 2;
+            if (i === 0) canvasCtx.moveTo(x, y);
+            else canvasCtx.lineTo(x, y);
+            x += sliceWidth;
+        }
+        canvasCtx.stroke();
+    }
+
+    // --- Download (Offline Rendering) ---
+    document.getElementById('btn-download').onclick = async () => {
+        if (!buffer1 || !buffer2) return;
+        stopAudio();
+        statusEl.textContent = "書き出し中: 高品質レンダリングを実行...";
+
+        // Parameters
+        const useAutoGain = document.getElementById('auto-gain').checked;
+        const gainVal = useAutoGain ? autoGainRatio : 1.0;
+        const threshold = parseFloat(document.getElementById('gate-threshold').value);
+        const masterVol = parseFloat(document.getElementById('master-volume').value);
+        const manualMs = parseFloat(document.getElementById('manual-offset').value);
+        const totalOffset = calculatedOffsetSamples + (manualMs/1000 * sampleRate);
+
+        // Offline Context
+        const length = Math.max(buffer1.length, buffer2.length) + Math.abs(totalOffset);
+        const offlineCtx = new OfflineAudioContext(2, length, sampleRate);
+
+        // Recreate Graph Offline
+        const s1 = offlineCtx.createBufferSource(); s1.buffer = buffer1;
+        const s2 = offlineCtx.createBufferSource(); s2.buffer = buffer2;
+        const g1 = offlineCtx.createGain(); g1.gain.value = 1.0;
+        const g2 = offlineCtx.createGain(); g2.gain.value = -1.0 * gainVal;
+
+        s1.connect(g1); s2.connect(g2);
+        g1.connect(offlineCtx.destination);
+        g2.connect(offlineCtx.destination);
+
+        // Schedule
+        if (totalOffset > 0) {
+            s1.start(0, 0); s2.start(0, totalOffset / sampleRate);
+        } else {
+            s1.start(0, -totalOffset / sampleRate); s2.start(0, 0);
+        }
+
+        const renderedBuffer = await offlineCtx.startRendering();
+
+        // Apply Gate & Master Volume to the buffer directly (Faster than script node offline)
+        const finalBuffer = applyGateAndVolume(renderedBuffer, threshold, masterVol);
+
+        // Export
+        const wavBlob = bufferToWave(finalBuffer, finalBuffer.length);
+        const url = URL.createObjectURL(wavBlob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'phase_inverted_clean.wav';
+        link.click();
+        statusEl.textContent = "完了: ダウンロードしました。";
+    };
+
+    function applyGateAndVolume(buffer, threshold, volume) {
+        for (let c = 0; c < buffer.numberOfChannels; c++) {
+            const data = buffer.getChannelData(c);
+            for (let i = 0; i < data.length; i++) {
+                if (Math.abs(data[i]) < threshold) {
+                    data[i] = 0;
+                } else {
+                    data[i] *= volume;
+                }
+            }
+        }
+        return buffer;
+    }
+
+    // Standard WAV Encoder
+    function bufferToWave(abuffer, len) {
+        let numOfChan = abuffer.numberOfChannels,
+            length = len * numOfChan * 2 + 44,
+            buffer = new ArrayBuffer(length),
+            view = new DataView(buffer),
+            channels = [], i, sample, offset = 0, pos = 0;
+
+        // RIFF chunk descriptor
+        writeString(view, 0, 'RIFF');
+        view.setUint32(4, 36 + len * numOfChan * 2, true);
+        writeString(view, 8, 'WAVE');
+        // fmt sub-chunk
+        writeString(view, 12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, numOfChan, true);
+        view.setUint32(24, abuffer.sampleRate, true);
+        view.setUint32(28, abuffer.sampleRate * 2 * numOfChan, true);
+        view.setUint16(32, numOfChan * 2, true);
+        view.setUint16(34, 16, true);
+        // data sub-chunk
+        writeString(view, 36, 'data');
+        view.setUint32(40, len * numOfChan * 2, true);
+
+        for(i = 0; i < abuffer.numberOfChannels; i++) channels.push(abuffer.getChannelData(i));
+
+        while(pos < len) {
+            for(i = 0; i < numOfChan; i++) {
+                sample = Math.max(-1, Math.min(1, channels[i][pos]));
+                sample = (0.5 + sample < 0 ? sample * 32768 : sample * 32767)|0;
+                view.setInt16(44 + offset, sample, true); 
+                offset += 2;
+            }
+            pos++;
+        }
+        return new Blob([buffer], {type: "audio/wav"});
+    }
+    function writeString(view, offset, string) {
+        for (let i = 0; i < string.length; i++) view.setUint8(offset + i, string.charCodeAt(i));
+    }
+</script>
+</body>
+</html>
